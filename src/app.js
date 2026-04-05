@@ -28,6 +28,16 @@ const authLimiter = rateLimit({
   message: { success: false, message: "Too many login attempts" },
 });
 
+app.use("/api/auth/login", authLimiter);
+app.use("/api/auth/register", authLimiter);
+
+app.use("/api/auth", require("./routes/auth.routes"));
+app.use("/api/quiz", require("./routes/quiz.routes"));
+app.use("/api/questions", require("./routes/question.routes"));
+app.use("/api/payment", require("./routes/payment.routes"));
+app.use("/api/joker", require("./routes/joker.routes"));
+app.use("/api/leaderboard", require("./routes/leaderboard.routes"));
+app.use("/api/admin", require("./routes/admin.routes"));
 
 app.use((err, req, res, next) => {
   console.error("Global error:", err.message);

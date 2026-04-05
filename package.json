@@ -20,7 +20,9 @@
     "helmet": "^8.1.0",
     "jsonwebtoken": "^9.0.3",
     "mysql2": "^3.20.0",
-    "nodemailer": "^8.0.4"
+    "node-fetch": "^3.3.2",
+    "nodemailer": "^8.0.4",
+    "openai": "^6.33.0"
   },
   "devDependencies": {
     "nodemon": "^3.1.14"
