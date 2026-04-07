@@ -3,6 +3,7 @@ const cors = require("cors");
 const helmet = require("helmet");
 const rateLimit = require("express-rate-limit");
 require("dotenv").config();
+const { ensureAuthSchema } = require("./services/auth-schema.service");
 
 const app = express();
 
@@ -30,6 +31,7 @@ const authLimiter = rateLimit({
 
 app.use("/api/auth/login", authLimiter);
 app.use("/api/auth/register", authLimiter);
+app.use("/api/auth/social", authLimiter);
 
 app.use("/api/auth", require("./routes/auth.routes"));
 app.use("/api/quiz", require("./routes/quiz.routes"));
@@ -52,4 +54,13 @@ app.get("/", (req, res) => {
 });
 
 const PORT = process.env.PORT || 5000;
-app.listen(PORT, () => console.log(`Backend running on port ${PORT}`));
+
+async function startServer() {
+  await ensureAuthSchema();
+  app.listen(PORT, () => console.log(`Backend running on port ${PORT}`));
+}
+
+startServer().catch((error) => {
+  console.error("Startup failed:", error.message);
+  process.exit(1);
+});

@@ -1,6 +1,13 @@
 const db = require("../config/db");
 const bcrypt = require("bcryptjs");
 const jwt = require("jsonwebtoken");
+const {
+  createFallbackPassword,
+  generateUniqueUsername,
+  getProviderColumn,
+  normalizeEmail,
+  verifySocialToken,
+} = require("../services/social-auth.service");
 
 function generateAccessToken(user) {
   return jwt.sign(
@@ -13,6 +20,39 @@ function generateAccessToken(user) {
 function generateRefreshToken(user) {
   return jwt.sign({ id: user.id }, process.env.JWT_REFRESH_SECRET, {
     expiresIn: "7d",
+  });
+}
+
+function buildUserPayload(user) {
+  return {
+    id: user.id,
+    username: user.username,
+    email: user.email,
+    role: user.role,
+    qeemBalance: parseFloat(user.qeem_balance),
+    points: user.points,
+    avatarUrl: user.avatar_url || null,
+  };
+}
+
+async function storeRefreshToken(userId, refreshToken) {
+  await db.query(
+    "INSERT INTO refresh_tokens (user_id, token, expires_at) VALUES (?, ?, DATE_ADD(NOW(), INTERVAL 7 DAY))",
+    [userId, refreshToken],
+  );
+}
+
+async function issueAuthResponse(res, user) {
+  const accessToken = generateAccessToken(user);
+  const refreshToken = generateRefreshToken(user);
+
+  await storeRefreshToken(user.id, refreshToken);
+
+  res.json({
+    success: true,
+    accessToken,
+    refreshToken,
+    user: buildUserPayload(user),
   });
 }
 
@@ -31,9 +71,11 @@ exports.register = async (req, res, next) => {
           message: "Password must be at least 6 characters",
         });
 
+    const normalizedEmail = normalizeEmail(email);
+
     const [existing] = await db.query(
       "SELECT id FROM users WHERE email = ? OR username = ?",
-      [email, username],
+      [normalizedEmail, username],
     );
     if (existing.length > 0)
       return res
@@ -43,17 +85,14 @@ exports.register = async (req, res, next) => {
     const hash = await bcrypt.hash(password, 12);
     const [result] = await db.query(
       "INSERT INTO users (username, email, password_hash) VALUES (?, ?, ?)",
-      [username, email, hash],
+      [username, normalizedEmail, hash],
     );
 
     const user = { id: result.insertId, role: "user" };
     const accessToken = generateAccessToken(user);
     const refreshToken = generateRefreshToken(user);
 
-    await db.query(
-      "INSERT INTO refresh_tokens (user_id, token, expires_at) VALUES (?, ?, DATE_ADD(NOW(), INTERVAL 7 DAY))",
-      [user.id, refreshToken],
-    );
+    await storeRefreshToken(user.id, refreshToken);
 
     res.status(201).json({ success: true, accessToken, refreshToken });
   } catch (err) {
@@ -69,9 +108,11 @@ exports.login = async (req, res, next) => {
         .status(400)
         .json({ success: false, message: "Email and password required" });
 
+    const normalizedEmail = normalizeEmail(email);
+
     const [rows] = await db.query(
-      "SELECT id, username, email, password_hash, role, qeem_balance, points, is_banned FROM users WHERE email = ?",
-      [email],
+      "SELECT id, username, email, password_hash, role, qeem_balance, points, is_banned, avatar_url FROM users WHERE email = ?",
+      [normalizedEmail],
     );
     if (rows.length === 0)
       return res
@@ -93,25 +134,95 @@ exports.login = async (req, res, next) => {
     const accessToken = generateAccessToken(user);
     const refreshToken = generateRefreshToken(user);
 
-    await db.query(
-      "INSERT INTO refresh_tokens (user_id, token, expires_at) VALUES (?, ?, DATE_ADD(NOW(), INTERVAL 7 DAY))",
-      [user.id, refreshToken],
+    await storeRefreshToken(user.id, refreshToken);
+
+    res.json({ success: true, accessToken, refreshToken, user: buildUserPayload(user) });
+  } catch (err) {
+    next(err);
+  }
+};
+
+exports.socialAuth = async (req, res, next) => {
+  try {
+    const provider = String(req.body.provider || "").trim().toLowerCase();
+    const token = String(req.body.token || "").trim();
+    const providerColumn = getProviderColumn(provider);
+    const socialProfile = await verifySocialToken(provider, token);
+
+    const [providerRows] = await db.query(
+      `SELECT id, username, email, role, qeem_balance, points, is_banned, avatar_url, ${providerColumn}
+       FROM users
+       WHERE ${providerColumn} = ?
+       LIMIT 1`,
+      [socialProfile.providerUserId],
     );
 
-    res.json({
-      success: true,
-      accessToken,
-      refreshToken,
-      user: {
-        id: user.id,
-        username: user.username,
-        email: user.email,
-        role: user.role,
-        qeemBalance: parseFloat(user.qeem_balance),
-        points: user.points,
-      },
-    });
+    let user = providerRows[0] || null;
+
+    if (!user) {
+      const [emailRows] = await db.query(
+        `SELECT id, username, email, role, qeem_balance, points, is_banned, avatar_url, ${providerColumn}
+         FROM users
+         WHERE email = ?
+         LIMIT 1`,
+        [socialProfile.email],
+      );
+
+      user = emailRows[0] || null;
+    }
+
+    if (user?.is_banned) {
+      return res
+        .status(403)
+        .json({ success: false, message: "Your account has been banned" });
+    }
+
+    if (!user) {
+      const username = await generateUniqueUsername(db, socialProfile);
+      const passwordHash = await bcrypt.hash(createFallbackPassword(), 12);
+      const [result] = await db.query(
+        `INSERT INTO users (username, email, password_hash, ${providerColumn}, avatar_url)
+         VALUES (?, ?, ?, ?, ?)`,
+        [
+          username,
+          socialProfile.email,
+          passwordHash,
+          socialProfile.providerUserId,
+          socialProfile.avatarUrl,
+        ],
+      );
+
+      const [newUserRows] = await db.query(
+        `SELECT id, username, email, role, qeem_balance, points, is_banned, avatar_url, ${providerColumn}
+         FROM users
+         WHERE id = ?
+         LIMIT 1`,
+        [result.insertId],
+      );
+
+      user = newUserRows[0];
+    } else if (!user[providerColumn] || user.avatar_url !== socialProfile.avatarUrl) {
+      await db.query(
+        `UPDATE users
+         SET ${providerColumn} = ?, avatar_url = COALESCE(?, avatar_url)
+         WHERE id = ?`,
+        [socialProfile.providerUserId, socialProfile.avatarUrl, user.id],
+      );
+
+      const [updatedRows] = await db.query(
+        `SELECT id, username, email, role, qeem_balance, points, is_banned, avatar_url, ${providerColumn}
+         FROM users
+         WHERE id = ?
+         LIMIT 1`,
+        [user.id],
+      );
+
+      user = updatedRows[0];
+    }
+
+    await issueAuthResponse(res, user);
   } catch (err) {
+    err.status = err.status || 400;
     next(err);
   }
 };
