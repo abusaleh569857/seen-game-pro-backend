@@ -1,5 +1,21 @@
 const db = require("../config/db");
 
+function parseCorrectAnswers(payload) {
+  if (!payload) {
+    return {};
+  }
+
+  if (typeof payload === "object") {
+    return payload;
+  }
+
+  if (typeof payload === "string") {
+    return JSON.parse(payload);
+  }
+
+  return {};
+}
+
 exports.startQuiz = async (req, res, next) => {
   try {
     const { categoryId, lang = "ar" } = req.query;
@@ -82,7 +98,7 @@ exports.submitQuiz = async (req, res, next) => {
         });
 
     const session = sessions[0];
-    const correctAnswers = JSON.parse(session.correct_answers_json);
+    const correctAnswers = parseCorrectAnswers(session.correct_answers_json);
 
     let score = 0;
     const results = answers.map((ans) => {
@@ -114,6 +130,55 @@ exports.submitQuiz = async (req, res, next) => {
       total: answers.length,
       earnedPoints,
       results,
+    });
+  } catch (err) {
+    next(err);
+  }
+};
+
+exports.checkAnswer = async (req, res, next) => {
+  try {
+    const { sessionId, questionId, selected } = req.body;
+
+    if (!sessionId || !questionId || !selected) {
+      return res.status(400).json({
+        success: false,
+        message: "sessionId, questionId and selected are required",
+      });
+    }
+
+    const [sessions] = await db.query(
+      "SELECT * FROM game_sessions WHERE id = ? AND user_id = ? AND completed_at IS NULL",
+      [sessionId, req.user.id],
+    );
+
+    if (sessions.length === 0) {
+      return res.status(404).json({
+        success: false,
+        message: "Session not found or already completed",
+      });
+    }
+
+    const session = sessions[0];
+    const correctAnswers = parseCorrectAnswers(session.correct_answers_json);
+    const normalizedSelected = String(selected).toUpperCase();
+    const correct = correctAnswers[String(questionId)];
+
+    if (!correct) {
+      return res.status(404).json({
+        success: false,
+        message: "Question not found in this session",
+      });
+    }
+
+    const isCorrect = normalizedSelected === correct;
+
+    res.json({
+      success: true,
+      questionId: Number(questionId),
+      selected: normalizedSelected,
+      correct,
+      isCorrect,
     });
   } catch (err) {
     next(err);

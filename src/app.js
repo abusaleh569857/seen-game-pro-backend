@@ -3,18 +3,20 @@ const cors = require("cors");
 const helmet = require("helmet");
 const rateLimit = require("express-rate-limit");
 require("dotenv").config();
-const { ensureAuthSchema } = require("./services/auth-schema.service");
+const {
+  ensureAuthSchema,
+  ensureLanguageSchema,
+  ensureQuizSchema,
+} = require("./services/auth-schema.service");
 
 const app = express();
 
 app.use(helmet());
 
-// ===============================================
-// CORS Configuration (Fixed)
-// ===============================================
+
 const allowedOrigins = [
   "http://localhost:3000",
-  "https://seen-pro-game-frontend.vercel.app", // আপনার অরিজিনাল ভেরসেল লিঙ্ক
+  "https://seen-pro-game-frontend.vercel.app", 
 ];
 
 app.use(
@@ -75,6 +77,8 @@ const PORT = process.env.PORT || 5000;
 
 async function startServer() {
   await ensureAuthSchema();
+  await ensureLanguageSchema();
+  await ensureQuizSchema();
   app.listen(PORT, () => console.log(`Backend running on port ${PORT}`));
 }
 

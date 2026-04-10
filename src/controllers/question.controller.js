@@ -1,9 +1,10 @@
 const db = require("../config/db");
-const OpenAI = require("openai");
+const { GoogleGenerativeAI } = require("@google/generative-ai");
 
-const openai = new OpenAI({ apiKey: process.env.OPENAI_API_KEY });
+const genAI = new GoogleGenerativeAI(process.env.GEMINI_API_KEY);
 
-const LANG_NAMES = { ar: "Arabic", en: "English", fr: "French", ur: "Urdu" };
+const SUPPORTED_LANGUAGES = ["ar", "en", "fr", "es"];
+const LANG_NAMES = { ar: "Arabic", en: "English", fr: "French", es: "Spanish" };
 
 exports.getCategories = async (req, res, next) => {
   try {
@@ -23,6 +24,10 @@ exports.generateQuestions = async (req, res, next) => {
       return res
         .status(400)
         .json({ success: false, message: "categoryId and language required" });
+    if (!SUPPORTED_LANGUAGES.includes(language))
+      return res
+        .status(400)
+        .json({ success: false, message: "Unsupported language" });
 
     const [cats] = await db.query("SELECT * FROM categories WHERE id = ?", [
       categoryId,
@@ -60,14 +65,11 @@ STRICT RULES:
 6. correct_answer must be exactly one of: A, B, C, or D.
 7. Make sure all 4 options are plausible, not obviously wrong.`;
 
-    const response = await openai.chat.completions.create({
-      model: "gpt-4o",
-      messages: [{ role: "user", content: prompt }],
-      temperature: 0.7,
-      max_tokens: 4000,
-    });
+    const model = genAI.getGenerativeModel({ model: "gemini-1.5-flash" });
+    const geminiResult = await model.generateContent(prompt);
+    const geminiResponse = await geminiResult.response;
 
-    let content = response.choices[0].message.content.trim();
+    let content = geminiResponse.text().trim();
     content = content
       .replace(/```json\n?/g, "")
       .replace(/```\n?/g, "")

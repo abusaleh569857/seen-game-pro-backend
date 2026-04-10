@@ -38,6 +38,41 @@ async function ensureIndex(tableName, indexName, definition) {
   }
 }
 
+async function getColumn(tableName, columnName) {
+  const [rows] = await db.query(
+    `
+      SELECT COLUMN_DEFAULT, IS_NULLABLE, COLUMN_TYPE, EXTRA
+      FROM information_schema.COLUMNS
+      WHERE TABLE_SCHEMA = DATABASE()
+        AND TABLE_NAME = ?
+        AND COLUMN_NAME = ?
+      LIMIT 1
+    `,
+    [tableName, columnName],
+  );
+
+  return rows[0] || null;
+}
+
+async function ensureQuizSchema() {
+  await ensureColumn("game_sessions", "correct_answers_json", "JSON NULL AFTER `total_questions`");
+
+  const completedAtColumn = await getColumn("game_sessions", "completed_at");
+
+  if (completedAtColumn) {
+    const isNullable = completedAtColumn.IS_NULLABLE === "YES";
+    const hasUnexpectedDefault =
+      completedAtColumn.COLUMN_DEFAULT !== null ||
+      String(completedAtColumn.EXTRA || "").toLowerCase().includes("on update");
+
+    if (!isNullable || hasUnexpectedDefault) {
+      await db.query(
+        "ALTER TABLE `game_sessions` MODIFY COLUMN `completed_at` TIMESTAMP NULL DEFAULT NULL",
+      );
+    }
+  }
+}
+
 async function ensureAuthSchema() {
   await ensureColumn("users", "google_id", "VARCHAR(191) NULL");
   await ensureColumn("users", "facebook_id", "VARCHAR(191) NULL");
@@ -51,6 +86,60 @@ async function ensureAuthSchema() {
   );
 }
 
+async function ensureLanguageEnum(tableName, defaultClause) {
+  const languageColumn = await getColumn(tableName, "language");
+
+  if (!languageColumn) {
+    return;
+  }
+
+  const columnType = String(languageColumn.COLUMN_TYPE || "");
+  const hasUrdu = columnType.includes("'ur'");
+  const hasSpanish = columnType.includes("'es'");
+
+  if (hasUrdu && !hasSpanish) {
+    await db.query(
+      `ALTER TABLE \`${tableName}\` MODIFY COLUMN \`language\` ENUM('ar','en','fr','ur','es') ${defaultClause}`,
+    );
+  }
+
+  if (hasUrdu) {
+    await db.query(`UPDATE \`${tableName}\` SET \`language\` = 'es' WHERE \`language\` = 'ur'`);
+  }
+
+  if (hasUrdu || !hasSpanish) {
+    await db.query(
+      `ALTER TABLE \`${tableName}\` MODIFY COLUMN \`language\` ENUM('ar','en','fr','es') ${defaultClause}`,
+    );
+  }
+}
+
+async function ensureLanguageSchema() {
+  await ensureColumn("categories", "name_es", "VARCHAR(100) NULL AFTER `name_fr`");
+
+  const [urduColumnRows] = await db.query(
+    `
+      SELECT 1
+      FROM information_schema.COLUMNS
+      WHERE TABLE_SCHEMA = DATABASE()
+        AND TABLE_NAME = 'categories'
+        AND COLUMN_NAME = 'name_ur'
+      LIMIT 1
+    `,
+  );
+
+  if (urduColumnRows.length > 0) {
+    await db.query(
+      "UPDATE `categories` SET `name_es` = COALESCE(NULLIF(`name_es`, ''), `name_ur`) WHERE `name_ur` IS NOT NULL",
+    );
+  }
+
+  await ensureLanguageEnum("questions", "NOT NULL DEFAULT 'ar'");
+  await ensureLanguageEnum("game_sessions", "NULL DEFAULT NULL");
+}
+
 module.exports = {
   ensureAuthSchema,
+  ensureLanguageSchema,
+  ensureQuizSchema,
 };
