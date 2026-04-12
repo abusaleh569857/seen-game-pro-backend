@@ -13,11 +13,11 @@ const app = express();
 
 app.use(helmet());
 
-
 const allowedOrigins = [
   "http://localhost:3000",
-  "https://seen-pro-game-frontend.vercel.app", 
-];
+  "https://seen-pro-game-frontend.vercel.app",
+  process.env.FRONTEND_URL,
+].filter(Boolean);
 
 app.use(
   cors({
@@ -31,7 +31,7 @@ app.use(
     credentials: true,
     methods: ["GET", "POST", "PUT", "DELETE", "PATCH", "OPTIONS"],
     allowedHeaders: ["Content-Type", "Authorization"],
-  }),
+  })
 );
 
 app.use(express.json());
