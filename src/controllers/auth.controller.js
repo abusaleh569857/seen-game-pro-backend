@@ -32,6 +32,7 @@ function buildUserPayload(user) {
     qeemBalance: parseFloat(user.qeem_balance),
     points: user.points,
     avatarUrl: user.avatar_url || null,
+    createdAt: user.created_at || null,
   };
 }
 
@@ -111,7 +112,7 @@ exports.login = async (req, res, next) => {
     const normalizedEmail = normalizeEmail(email);
 
     const [rows] = await db.query(
-      "SELECT id, username, email, password_hash, role, qeem_balance, points, is_banned, avatar_url FROM users WHERE email = ?",
+      "SELECT id, username, email, password_hash, role, qeem_balance, points, is_banned, avatar_url, created_at FROM users WHERE email = ?",
       [normalizedEmail],
     );
     if (rows.length === 0)
@@ -150,7 +151,7 @@ exports.socialAuth = async (req, res, next) => {
     const socialProfile = await verifySocialToken(provider, token);
 
     const [providerRows] = await db.query(
-      `SELECT id, username, email, role, qeem_balance, points, is_banned, avatar_url, ${providerColumn}
+      `SELECT id, username, email, role, qeem_balance, points, is_banned, avatar_url, created_at, ${providerColumn}
        FROM users
        WHERE ${providerColumn} = ?
        LIMIT 1`,
@@ -161,7 +162,7 @@ exports.socialAuth = async (req, res, next) => {
 
     if (!user) {
       const [emailRows] = await db.query(
-        `SELECT id, username, email, role, qeem_balance, points, is_banned, avatar_url, ${providerColumn}
+        `SELECT id, username, email, role, qeem_balance, points, is_banned, avatar_url, created_at, ${providerColumn}
          FROM users
          WHERE email = ?
          LIMIT 1`,
@@ -193,7 +194,7 @@ exports.socialAuth = async (req, res, next) => {
       );
 
       const [newUserRows] = await db.query(
-        `SELECT id, username, email, role, qeem_balance, points, is_banned, avatar_url, ${providerColumn}
+        `SELECT id, username, email, role, qeem_balance, points, is_banned, avatar_url, created_at, ${providerColumn}
          FROM users
          WHERE id = ?
          LIMIT 1`,
@@ -210,7 +211,7 @@ exports.socialAuth = async (req, res, next) => {
       );
 
       const [updatedRows] = await db.query(
-        `SELECT id, username, email, role, qeem_balance, points, is_banned, avatar_url, ${providerColumn}
+        `SELECT id, username, email, role, qeem_balance, points, is_banned, avatar_url, created_at, ${providerColumn}
          FROM users
          WHERE id = ?
          LIMIT 1`,
