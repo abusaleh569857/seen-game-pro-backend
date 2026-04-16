@@ -56,6 +56,8 @@ async function getColumn(tableName, columnName) {
 
 async function ensureQuizSchema() {
   await ensureColumn("game_sessions", "correct_answers_json", "JSON NULL AFTER `total_questions`");
+  await ensureColumn("game_sessions", "best_streak", "INT DEFAULT 0 AFTER `score`");
+  await ensureColumn("game_sessions", "accuracy", "DECIMAL(5,2) DEFAULT 0.00 AFTER `best_streak`");
 
   const completedAtColumn = await getColumn("game_sessions", "completed_at");
 
