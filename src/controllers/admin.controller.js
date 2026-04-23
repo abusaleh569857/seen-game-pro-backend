@@ -54,7 +54,7 @@ exports.getStats = async (req, res, next) => {
       "SELECT COUNT(*) as totalGames FROM game_sessions WHERE completed_at IS NOT NULL",
     );
     const [[{ totalRevenue }]] = await db.query(
-      'SELECT COALESCE(SUM(amount),0) as totalRevenue FROM transactions WHERE status = "success"',
+      "SELECT COALESCE(SUM(amount),0) as totalRevenue FROM transactions WHERE status = 'success'",
     );
     res.json({
       success: true,

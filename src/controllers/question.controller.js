@@ -1,10 +1,59 @@
 const db = require("../config/db");
-const { GoogleGenerativeAI } = require("@google/generative-ai");
+const OpenAI = require("openai");
 
-const genAI = new GoogleGenerativeAI(process.env.GEMINI_API_KEY);
+let openaiClient = null;
 
 const SUPPORTED_LANGUAGES = ["ar", "en", "fr", "es"];
 const LANG_NAMES = { ar: "Arabic", en: "English", fr: "French", es: "Spanish" };
+const OPENAI_MODEL = process.env.OPENAI_MODEL || "gpt-4o-mini";
+
+function getOpenAIClient() {
+  const apiKey = process.env.OPENAI_API_KEY;
+  if (!apiKey) return null;
+
+  if (!openaiClient) {
+    openaiClient = new OpenAI({ apiKey });
+  }
+  return openaiClient;
+}
+
+function normalizeGeneratedQuestions(rawQuestions) {
+  if (!Array.isArray(rawQuestions)) return [];
+
+  return rawQuestions
+    .map((q) => {
+      const options = q?.options || {};
+      const correctAnswer = String(q?.correct_answer || "").trim().toUpperCase();
+      const difficultyRaw = String(q?.difficulty || "medium").toLowerCase();
+      const difficulty =
+        difficultyRaw === "easy" || difficultyRaw === "hard" ? difficultyRaw : "medium";
+
+      if (
+        !q ||
+        typeof q.question !== "string" ||
+        !options.A ||
+        !options.B ||
+        !options.C ||
+        !options.D ||
+        !["A", "B", "C", "D"].includes(correctAnswer)
+      ) {
+        return null;
+      }
+
+      return {
+        question: q.question.trim(),
+        options: {
+          A: String(options.A).trim(),
+          B: String(options.B).trim(),
+          C: String(options.C).trim(),
+          D: String(options.D).trim(),
+        },
+        correct_answer: correctAnswer,
+        difficulty,
+      };
+    })
+    .filter(Boolean);
+}
 
 exports.getCategories = async (req, res, next) => {
   try {
@@ -42,8 +91,10 @@ exports.generateQuestions = async (req, res, next) => {
       language === "ar"
         ? category.name_ar
         : category[`name_${language}`] || category.name_en;
-    const safeCount = Math.min(parseInt(count), 20);
-
+    const parsedCount = Number.parseInt(count, 10);
+    const safeCount = Number.isFinite(parsedCount)
+      ? Math.max(1, Math.min(parsedCount, 20))
+      : 10;
     const prompt = `You are a professional quiz master. Generate exactly ${safeCount} unique trivia questions in ${LANG_NAMES[language]} for the category: "${catName}".
 
 Return ONLY a valid JSON array with no extra text, no markdown, no explanation:
@@ -65,11 +116,21 @@ STRICT RULES:
 6. correct_answer must be exactly one of: A, B, C, or D.
 7. Make sure all 4 options are plausible, not obviously wrong.`;
 
-    const model = genAI.getGenerativeModel({ model: "gemini-1.5-flash" });
-    const geminiResult = await model.generateContent(prompt);
-    const geminiResponse = await geminiResult.response;
+    const client = getOpenAIClient();
+    if (!client) {
+      return res.status(500).json({
+        success: false,
+        message: "OPENAI_API_KEY is missing in environment variables",
+      });
+    }
 
-    let content = geminiResponse.text().trim();
+    const aiResponse = await client.responses.create({
+      model: OPENAI_MODEL,
+      input: prompt,
+      temperature: 0.7,
+    });
+
+    let content = String(aiResponse.output_text || "").trim();
     content = content
       .replace(/```json\n?/g, "")
       .replace(/```\n?/g, "")
@@ -86,6 +147,8 @@ STRICT RULES:
           message: "AI returned invalid JSON. Try again.",
         });
     }
+
+    questions = normalizeGeneratedQuestions(questions);
 
     if (!Array.isArray(questions) || questions.length === 0)
       return res
@@ -123,26 +186,32 @@ STRICT RULES:
 exports.getAllQuestions = async (req, res, next) => {
   try {
     const { categoryId, language, page = 1, limit = 20 } = req.query;
-    const offset = (page - 1) * limit;
+    const parsedPage = Number.parseInt(page, 10) || 1;
+    const parsedLimit = Math.max(1, Math.min(Number.parseInt(limit, 10) || 20, 500));
+    const offset = (parsedPage - 1) * parsedLimit;
     let query =
-      "SELECT q.*, c.name_en as category_name FROM questions q JOIN categories c ON q.category_id = c.id WHERE 1=1";
+      "SELECT q.*, c.name_en as category_name FROM questions q JOIN categories c ON q.category_id = c.id WHERE q.is_active = TRUE";
+    let totalQuery = "SELECT COUNT(*) as total FROM questions q WHERE q.is_active = TRUE";
     const params = [];
+    const totalParams = [];
     if (categoryId) {
       query += " AND q.category_id = ?";
+      totalQuery += " AND q.category_id = ?";
       params.push(categoryId);
+      totalParams.push(categoryId);
     }
     if (language) {
       query += " AND q.language = ?";
+      totalQuery += " AND q.language = ?";
       params.push(language);
+      totalParams.push(language);
     }
     query += " ORDER BY q.created_at DESC LIMIT ? OFFSET ?";
-    params.push(parseInt(limit), offset);
+    params.push(parsedLimit, offset);
 
     const [rows] = await db.query(query, params);
-    const [[{ total }]] = await db.query(
-      "SELECT COUNT(*) as total FROM questions WHERE is_active = TRUE",
-    );
-    res.json({ success: true, questions: rows, total, page: parseInt(page) });
+    const [[{ total }]] = await db.query(totalQuery, totalParams);
+    res.json({ success: true, questions: rows, total, page: parsedPage });
   } catch (err) {
     next(err);
   }
