@@ -6,10 +6,12 @@ require("dotenv").config();
 const {
   ensureAuthSchema,
   ensureLanguageSchema,
+  ensurePasswordResetSchema,
   ensureQuizSchema,
 } = require("./services/auth-schema.service");
 
 const app = express();
+app.set("trust proxy", 1);
 
 app.use(helmet());
 
@@ -52,6 +54,8 @@ const authLimiter = rateLimit({
 app.use("/api/auth/login", authLimiter);
 app.use("/api/auth/register", authLimiter);
 app.use("/api/auth/social", authLimiter);
+app.use("/api/auth/forgot-password", authLimiter);
+app.use("/api/auth/reset-password", authLimiter);
 
 app.use("/api/auth", require("./routes/auth.routes"));
 app.use("/api/quiz", require("./routes/quiz.routes"));
@@ -78,6 +82,7 @@ const PORT = process.env.PORT || 5000;
 async function startServer() {
   await ensureAuthSchema();
   await ensureLanguageSchema();
+  await ensurePasswordResetSchema();
   await ensureQuizSchema();
   app.listen(PORT, () => console.log(`Backend running on port ${PORT}`));
 }
