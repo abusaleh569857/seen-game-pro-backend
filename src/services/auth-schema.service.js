@@ -59,6 +59,25 @@ async function ensureQuizSchema() {
   await ensureColumn("game_sessions", "best_streak", "INT DEFAULT 0 AFTER `score`");
   await ensureColumn("game_sessions", "accuracy", "DECIMAL(5,2) DEFAULT 0.00 AFTER `best_streak`");
 
+  await db.query(`
+    CREATE TABLE IF NOT EXISTS \`user_question_history\` (
+      \`id\` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+      \`user_id\` BIGINT UNSIGNED NOT NULL,
+      \`question_id\` BIGINT UNSIGNED NOT NULL,
+      \`category_id\` BIGINT UNSIGNED NOT NULL,
+      \`language\` ENUM('ar','en','fr','es') NOT NULL DEFAULT 'en',
+      \`times_seen\` INT UNSIGNED NOT NULL DEFAULT 1,
+      \`first_seen_at\` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      \`last_seen_at\` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      \`created_at\` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      \`updated_at\` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+      PRIMARY KEY (\`id\`),
+      UNIQUE KEY \`uniq_user_question\` (\`user_id\`, \`question_id\`),
+      KEY \`idx_uqh_user_cat_lang_seen\` (\`user_id\`, \`category_id\`, \`language\`, \`last_seen_at\`),
+      KEY \`idx_uqh_question\` (\`question_id\`)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+  `);
+
   const completedAtColumn = await getColumn("game_sessions", "completed_at");
 
   if (completedAtColumn) {
