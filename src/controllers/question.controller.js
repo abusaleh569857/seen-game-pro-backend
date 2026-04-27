@@ -55,6 +55,67 @@ function normalizeGeneratedQuestions(rawQuestions) {
     .filter(Boolean);
 }
 
+function normalizeQuestionKey(text) {
+  return String(text || "")
+    .normalize("NFKC")
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}\s]/gu, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function buildGenerationPrompt({ count, languageName, categoryName }) {
+  return `You are a professional quiz master. Generate exactly ${count} unique trivia questions in ${languageName} for the category: "${categoryName}".
+
+Return ONLY a valid JSON array with no extra text, no markdown, no explanation:
+[
+  {
+    "question": "question text here",
+    "options": { "A": "option1", "B": "option2", "C": "option3", "D": "option4" },
+    "correct_answer": "A",
+    "difficulty": "medium"
+  }
+]
+
+STRICT RULES:
+1. All text must be written in ${languageName} language only.
+2. Questions must be factually accurate and suitable for all ages.
+3. Culturally appropriate for Arabic and Islamic regions.
+4. NEVER include any content, references, or names related to Israel, Iran, Hebrew language, or Persian culture.
+5. Each question must have exactly 4 options labeled A, B, C, D.
+6. correct_answer must be exactly one of: A, B, C, or D.
+7. Make sure all 4 options are plausible, not obviously wrong.`;
+}
+
+async function generateQuestionsBatch({ client, model, prompt }) {
+  const aiResponse = await client.responses.create({
+    model,
+    input: prompt,
+    temperature: 0.7,
+  });
+
+  let content = String(aiResponse.output_text || "").trim();
+  content = content
+    .replace(/```json\n?/g, "")
+    .replace(/```\n?/g, "")
+    .trim();
+
+  let parsed;
+  try {
+    parsed = JSON.parse(content);
+  } catch {
+    return { questions: [], invalidCount: 0, parseFailed: true };
+  }
+
+  const normalized = normalizeGeneratedQuestions(parsed);
+  const rawCount = Array.isArray(parsed) ? parsed.length : 0;
+  return {
+    questions: normalized,
+    invalidCount: Math.max(0, rawCount - normalized.length),
+    parseFailed: false,
+  };
+}
+
 exports.getCategories = async (req, res, next) => {
   try {
     const [rows] = await db.query(
@@ -95,27 +156,6 @@ exports.generateQuestions = async (req, res, next) => {
     const safeCount = Number.isFinite(parsedCount)
       ? Math.max(1, Math.min(parsedCount, 20))
       : 10;
-    const prompt = `You are a professional quiz master. Generate exactly ${safeCount} unique trivia questions in ${LANG_NAMES[language]} for the category: "${catName}".
-
-Return ONLY a valid JSON array with no extra text, no markdown, no explanation:
-[
-  {
-    "question": "question text here",
-    "options": { "A": "option1", "B": "option2", "C": "option3", "D": "option4" },
-    "correct_answer": "A",
-    "difficulty": "medium"
-  }
-]
-
-STRICT RULES:
-1. All text must be written in ${LANG_NAMES[language]} language only.
-2. Questions must be factually accurate and suitable for all ages.
-3. Culturally appropriate for Arabic and Islamic regions.
-4. NEVER include any content, references, or names related to Israel, Iran, Hebrew language, or Persian culture.
-5. Each question must have exactly 4 options labeled A, B, C, D.
-6. correct_answer must be exactly one of: A, B, C, or D.
-7. Make sure all 4 options are plausible, not obviously wrong.`;
-
     const client = getOpenAIClient();
     if (!client) {
       return res.status(500).json({
@@ -124,38 +164,73 @@ STRICT RULES:
       });
     }
 
-    const aiResponse = await client.responses.create({
-      model: OPENAI_MODEL,
-      input: prompt,
-      temperature: 0.7,
-    });
+    const [existingRows] = await db.query(
+      "SELECT question_text FROM questions WHERE category_id = ? AND language = ? AND is_active = TRUE",
+      [categoryId, language],
+    );
 
-    let content = String(aiResponse.output_text || "").trim();
-    content = content
-      .replace(/```json\n?/g, "")
-      .replace(/```\n?/g, "")
-      .trim();
+    const existingQuestionKeys = new Set(
+      existingRows.map((row) => normalizeQuestionKey(row.question_text)).filter(Boolean),
+    );
+    const selectedUniqueKeys = new Set();
+    const uniqueQuestions = [];
+    let duplicateSkipped = 0;
+    let invalidSkipped = 0;
+    let parseFailureCount = 0;
+    let attempts = 0;
+    const MAX_ATTEMPTS = 5;
 
-    let questions;
-    try {
-      questions = JSON.parse(content);
-    } catch {
-      return res
-        .status(500)
-        .json({
-          success: false,
-          message: "AI returned invalid JSON. Try again.",
-        });
+    while (uniqueQuestions.length < safeCount && attempts < MAX_ATTEMPTS) {
+      attempts += 1;
+      const remaining = safeCount - uniqueQuestions.length;
+      const prompt = buildGenerationPrompt({
+        count: Math.min(remaining, 20),
+        languageName: LANG_NAMES[language],
+        categoryName: catName,
+      });
+
+      const { questions, invalidCount, parseFailed } = await generateQuestionsBatch({
+        client,
+        model: OPENAI_MODEL,
+        prompt,
+      });
+
+      invalidSkipped += invalidCount;
+      if (parseFailed) {
+        parseFailureCount += 1;
+        continue;
+      }
+
+      for (const q of questions) {
+        const key = normalizeQuestionKey(q.question);
+        if (!key) {
+          invalidSkipped += 1;
+          continue;
+        }
+        if (existingQuestionKeys.has(key) || selectedUniqueKeys.has(key)) {
+          duplicateSkipped += 1;
+          continue;
+        }
+
+        selectedUniqueKeys.add(key);
+        uniqueQuestions.push(q);
+        if (uniqueQuestions.length >= safeCount) break;
+      }
     }
 
-    questions = normalizeGeneratedQuestions(questions);
+    if (uniqueQuestions.length === 0) {
+      return res.json({
+        success: true,
+        generated: 0,
+        requested: safeCount,
+        duplicateSkipped,
+        invalidSkipped,
+        attempts,
+        message: "No new unique questions generated. Please try again.",
+      });
+    }
 
-    if (!Array.isArray(questions) || questions.length === 0)
-      return res
-        .status(500)
-        .json({ success: false, message: "AI returned empty or invalid data" });
-
-    const values = questions.map((q) => [
+    const values = uniqueQuestions.map((q) => [
       categoryId,
       language,
       q.question,
@@ -167,17 +242,79 @@ STRICT RULES:
       q.difficulty || "medium",
     ]);
 
-    await db.query(
+    const [insertResult] = await db.query(
       `INSERT INTO questions (category_id, language, question_text, option_a, option_b, option_c, option_d, correct_answer, difficulty)
        VALUES ?`,
       [values],
     );
+    const firstInsertedId = Number(insertResult?.insertId || 0);
+    const insertedCount = Number(insertResult?.affectedRows || 0);
+    const generatedQuestionIds =
+      firstInsertedId > 0 && insertedCount > 0
+        ? Array.from({ length: insertedCount }, (_, index) => firstInsertedId + index)
+        : [];
+
+    const refillUsed = attempts > 1;
+    const fullyRefilled = uniqueQuestions.length === safeCount;
+    const details = [];
+
+    if (duplicateSkipped > 0) {
+      details.push(`${duplicateSkipped} duplicate skipped`);
+    }
+    if (invalidSkipped > 0) {
+      details.push(`${invalidSkipped} invalid skipped`);
+    }
+    if (refillUsed) {
+      details.push(`auto-refill used (${attempts} attempts)`);
+    }
+    if (parseFailureCount > 0) {
+      details.push(`${parseFailureCount} parse retries`);
+    }
+
+    const summarySuffix = details.length ? ` (${details.join(", ")})` : "";
+    const refillNote = fullyRefilled
+      ? ""
+      : ` Requested ${safeCount}, saved ${uniqueQuestions.length}.`;
 
     res.json({
       success: true,
-      generated: questions.length,
-      message: `${questions.length} questions saved successfully`,
+      requested: safeCount,
+      generated: uniqueQuestions.length,
+      duplicateSkipped,
+      invalidSkipped,
+      attempts,
+      refillUsed,
+      fullyRefilled,
+      generatedQuestionIds,
+      message: `${uniqueQuestions.length} questions saved successfully${summarySuffix}.${refillNote}`,
     });
+  } catch (err) {
+    next(err);
+  }
+};
+
+exports.getQuestionsByIds = async (req, res, next) => {
+  try {
+    const rawIds = String(req.query.ids || "");
+    const ids = rawIds
+      .split(",")
+      .map((id) => Number.parseInt(id, 10))
+      .filter((id) => Number.isInteger(id) && id > 0);
+
+    if (ids.length === 0) {
+      return res.json({ success: true, questions: [] });
+    }
+
+    const [rows] = await db.query(
+      `SELECT q.*, c.name_en as category_name
+       FROM questions q
+       JOIN categories c ON q.category_id = c.id
+       WHERE q.is_active = TRUE AND q.id IN (?)
+       ORDER BY q.id DESC`,
+      [ids],
+    );
+
+    res.json({ success: true, questions: rows });
   } catch (err) {
     next(err);
   }

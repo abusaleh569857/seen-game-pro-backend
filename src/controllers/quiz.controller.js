@@ -1,4 +1,63 @@
 const db = require("../config/db");
+const QUIZ_QUESTION_COUNT = 10;
+
+async function fetchUnseenQuestions({ userId, categoryId, lang, limit }) {
+  const [rows] = await db.query(
+    `SELECT q.id, q.question_text, q.option_a, q.option_b, q.option_c, q.option_d, q.correct_answer
+     FROM questions q
+     WHERE q.category_id = ? AND q.language = ? AND q.is_active = TRUE
+       AND NOT EXISTS (
+         SELECT 1
+         FROM user_question_history uqh
+         WHERE uqh.user_id = ? AND uqh.question_id = q.id
+       )
+     ORDER BY RAND()
+     LIMIT ?`,
+    [categoryId, lang, userId, limit],
+  );
+  return rows;
+}
+
+async function fetchSeenFallbackQuestions({ userId, categoryId, lang, limit, excludeIds }) {
+  if (limit <= 0) return [];
+
+  const params = [userId, categoryId, lang];
+  const notInClause = Array.isArray(excludeIds) && excludeIds.length
+    ? `AND q.id NOT IN (${excludeIds.map(() => "?").join(",")})`
+    : "";
+  if (notInClause) {
+    params.push(...excludeIds);
+  }
+  params.push(limit);
+
+  const [rows] = await db.query(
+    `SELECT q.id, q.question_text, q.option_a, q.option_b, q.option_c, q.option_d, q.correct_answer
+     FROM user_question_history uqh
+     JOIN questions q ON q.id = uqh.question_id
+     WHERE uqh.user_id = ? AND q.category_id = ? AND q.language = ? AND q.is_active = TRUE
+       ${notInClause}
+     ORDER BY uqh.last_seen_at ASC, RAND()
+     LIMIT ?`,
+    params,
+  );
+  return rows;
+}
+
+async function upsertUserQuestionHistory({ userId, categoryId, lang, questionIds }) {
+  if (!Array.isArray(questionIds) || questionIds.length === 0) return;
+
+  const values = questionIds.map((questionId) => [userId, questionId, categoryId, lang]);
+  await db.query(
+    `INSERT INTO user_question_history (user_id, question_id, category_id, language)
+     VALUES ?
+     ON DUPLICATE KEY UPDATE
+       category_id = VALUES(category_id),
+       language = VALUES(language),
+       times_seen = times_seen + 1,
+       last_seen_at = NOW()`,
+    [values],
+  );
+}
 
 function parseCorrectAnswers(payload) {
   if (!payload) {
@@ -24,14 +83,23 @@ exports.startQuiz = async (req, res, next) => {
         .status(400)
         .json({ success: false, message: "categoryId is required" });
 
-    const [questions] = await db.query(
-      `SELECT id, question_text, option_a, option_b, option_c, option_d, correct_answer
-       FROM questions
-       WHERE category_id = ? AND language = ? AND is_active = TRUE
-       ORDER BY RAND()
-       LIMIT 10`,
-      [categoryId, lang],
-    );
+    const userId = req.user.id;
+    const unseenQuestions = await fetchUnseenQuestions({
+      userId,
+      categoryId,
+      lang,
+      limit: QUIZ_QUESTION_COUNT,
+    });
+    const unseenIds = unseenQuestions.map((item) => Number(item.id));
+    const remaining = Math.max(0, QUIZ_QUESTION_COUNT - unseenQuestions.length);
+    const fallbackQuestions = await fetchSeenFallbackQuestions({
+      userId,
+      categoryId,
+      lang,
+      limit: remaining,
+      excludeIds: unseenIds,
+    });
+    const questions = [...unseenQuestions, ...fallbackQuestions];
 
     if (questions.length < 5)
       return res
@@ -47,10 +115,17 @@ exports.startQuiz = async (req, res, next) => {
       correctAnswers[q.id] = q.correct_answer;
     });
 
+    await upsertUserQuestionHistory({
+      userId,
+      categoryId,
+      lang,
+      questionIds: questions.map((q) => Number(q.id)),
+    });
+
     const [session] = await db.query(
       "INSERT INTO game_sessions (user_id, category_id, language, total_questions, correct_answers_json) VALUES (?, ?, ?, ?, ?)",
       [
-        req.user.id,
+        userId,
         categoryId,
         lang,
         questions.length,
@@ -68,6 +143,7 @@ exports.startQuiz = async (req, res, next) => {
       success: true,
       sessionId: session.insertId,
       questions: safeQuestions,
+      fallbackUsed: fallbackQuestions.length > 0,
     });
   } catch (err) {
     next(err);
