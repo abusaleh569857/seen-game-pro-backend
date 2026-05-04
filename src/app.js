@@ -15,10 +15,18 @@ app.set("trust proxy", 1);
 
 app.use(helmet());
 
+const envOrigins = (process.env.FRONTEND_URLS || "")
+  .split(",")
+  .map((item) => item.trim())
+  .filter(Boolean);
+
 const allowedOrigins = [
   "http://localhost:3000",
   "https://seen-pro-game-frontend.vercel.app",
+  "https://wizzofy.games",
+  "https://www.wizzofy.games",
   process.env.FRONTEND_URL,
+  ...envOrigins,
 ].filter(Boolean);
 
 app.use(
